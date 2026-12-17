@@ -8,6 +8,8 @@ on:
       - '**/*.h'
       - '**/*.c'
       - '**/*.hpp'
+      - '.clang-format'
+      - '.github/workflows/clang-format.yml'
 
 concurrency:
   group: clang-${{ github.event.pull_request.number || github.ref }}
@@ -15,41 +17,41 @@ concurrency:
 
 jobs:
   clang-format:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    env:
+      CLANG_FORMAT_VERSION: 18
     steps:
     - name: Update and install clang-format
       run: |
+        set -euo pipefail
         sudo apt-get update
-        sudo apt-get install -y clang-format
-        clang-format --version
+        sudo apt-get install -y "clang-format-${CLANG_FORMAT_VERSION}"
+        "clang-format-${CLANG_FORMAT_VERSION}" --version
 
     - name: Checkout Repo
       uses: actions/checkout@v4
       with:
         fetch-depth: 0
 
-    - name: Get changed files in the PR
-      id: files
-      run: |
-        files=$(git diff --name-only ${{ github.event.pull_request.base.sha }} ${{ github.sha }} -- '*.cpp' '*.h' '*.c' '*.hpp')
-        echo "Modified files:"
-        echo "$files"
-        {
-          echo "changed-files=$files"
-        } >> "$GITHUB_OUTPUT"
-
     - name: Run clang-format check
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.sha }}
       run: |
-        for file in ${{ steps.files.outputs.changed-files }}
-        do
-          if [ -f "$file" ]; then
-            if [ -f ".clang-format" ]; then
-              echo clang-format -n $file --Werror
-              clang-format -n $file --Werror
-            else
-              echo clang-format --style=WebKit -n $file --Werror
-              clang-format --style=WebKit -n $file --Werror
-            fi
+        set -euo pipefail
+        clang_format="clang-format-${CLANG_FORMAT_VERSION}"
+        files_list="$(mktemp "${RUNNER_TEMP}/clang-format-files.XXXXXX")"
+        trap 'rm -f "$files_list"' EXIT
+
+        git diff --name-only --diff-filter=ACMRT -z \
+          "$BASE_SHA" "$HEAD_SHA" -- \
+          '*.cpp' '*.h' '*.c' '*.hpp' > "$files_list"
+
+        while IFS= read -r -d '' file; do
+          if [[ -f "$file" ]]; then
+            printf '%s -n --Werror -- %q\n' "$clang_format" "$file"
+            "$clang_format" -n --Werror -- "$file"
           fi
-        done
+        done < "$files_list"
+
         echo "All changed files passed clang-format check"
